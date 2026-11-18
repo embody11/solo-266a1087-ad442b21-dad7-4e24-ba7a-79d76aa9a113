@@ -36,6 +36,7 @@
   .badge { background: #eef2f6; border-radius: 999px; padding: 5px 14px;
            font-size: 13px; color: #334e68; }
   .badge.locked { background: #fdecea; color: #b3261e; }
+  .badge.managed { background: #fff4e0; color: #8a5a00; }
   table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #e4e7eb; }
   th { color: #52606d; font-weight: 600; }
@@ -45,7 +46,7 @@
 <body>
 <header>
   <h1>地铁每日首程客流 · 差分隐私查询平台</h1>
-  <p>每次新查询添加 Laplace(0, 2) 噪声并扣除 {{ query_cost }} 隐私预算,每日总额 {{ daily_budget }};相同查询复用原结果,不再扣费。查询页只显示加噪结果。</p>
+  <p>每次新查询添加 Laplace(0, 2) 噪声并扣除 {{ query_cost }} 隐私预算,每日总额 {{ daily_budget }};相同查询复用原结果,不再扣费。查询页只显示加噪结果。<a href="/import" style="color:#cfe3f5">闸机流水导入 →</a></p>
 </header>
 <main>
   <section>
@@ -58,7 +59,7 @@
       <button type="submit">上传 / 整日替换</button>
     </form>
     <div class="msg" id="uploadMsg"></div>
-    <div class="hint">首个成功查询会锁定当天源数据;锁定前可整日替换,锁定后拒绝替换。</div>
+    <div class="hint">首个成功查询会锁定当天源数据;锁定前可整日替换,锁定后拒绝替换。已由<a href="/import">闸机流水</a>接管的日期禁止普通 CSV 覆盖。</div>
   </section>
 
   <section>
@@ -121,6 +122,7 @@ async function refreshStatus() {
   if (st.ok) {
     $("statusBadges").innerHTML =
       `<span class="badge">源数据行数:${st.rows}</span>` +
+      (st.managed ? `<span class="badge managed">已由闸机流水接管(流水 ${st.gate_records} 条)</span>` : "") +
       `<span class="badge">预算:已用 ${st.budget_spent} / ${st.daily_budget}(剩余 ${st.budget_remaining})</span>` +
       `<span class="badge ${st.locked ? "locked" : ""}">${st.locked ? "源数据已锁定" : "源数据未锁定(可替换)"}</span>`;
   }

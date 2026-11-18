@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>闸机流水导入 · 地铁首程客流</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+         margin: 0; background: #f4f6f8; color: #1f2933; }
+  header { background: #0f4c81; color: #fff; padding: 16px 24px; }
+  header h1 { margin: 0; font-size: 20px; }
+  header p { margin: 4px 0 0; font-size: 13px; opacity: .85; }
+  header a { color: #cfe3f5; font-size: 13px; }
+  main { max-width: 960px; margin: 24px auto; padding: 0 16px;
+         display: grid; gap: 20px; }
+  section { background: #fff; border-radius: 10px; padding: 20px 24px;
+            box-shadow: 0 1px 3px rgba(15, 76, 129, .12); }
+  h2 { margin: 0 0 12px; font-size: 17px; color: #0f4c81; }
+  label { display: block; font-size: 13px; margin: 10px 0 4px; color: #52606d; }
+  input[type=date], input[type=file], textarea {
+    width: 100%; padding: 8px; border: 1px solid #cbd2d9; border-radius: 6px;
+    font-size: 14px; background: #fff; font-family: inherit; }
+  textarea { min-height: 110px; font-family: ui-monospace, monospace; }
+  button { margin-top: 14px; padding: 9px 22px; border: 0; border-radius: 6px;
+           background: #0f4c81; color: #fff; font-size: 14px; cursor: pointer; }
+  button:hover { background: #0b3a63; }
+  .msg { margin-top: 12px; padding: 10px 12px; border-radius: 6px; font-size: 14px;
+         display: none; white-space: pre-wrap; }
+  .msg.ok  { display: block; background: #e3f2e9; color: #1c6b3c; }
+  .msg.err { display: block; background: #fdecea; color: #b3261e; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #e4e7eb; }
+  th { color: #52606d; font-weight: 600; }
+  .hint { font-size: 12px; color: #7b8794; margin-top: 6px; }
+  .badges { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+  .badge { background: #eef2f6; border-radius: 999px; padding: 5px 14px;
+           font-size: 13px; color: #334e68; }
+  .badge.locked { background: #fdecea; color: #b3261e; }
+  .badge.managed { background: #fff4e0; color: #8a5a00; }
+  #resultArea { margin-top: 14px; display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>闸机流水导入(补传 / 更正)</h1>
+  <p>把闸机流水转成每日首程数据, 供差分隐私查询使用。<a href="/">← 返回查询平台</a></p>
+</header>
+<main>
+  <section>
+    <h2>① 导入流水 CSV(流水ID, 乘客ID, 北京时间, 进/出站, 站名)</h2>
+    <form id="importForm">
+      <label for="impFile">CSV 文件(UTF-8;与下方文本框二选一, 文件优先)</label>
+      <input type="file" id="impFile" accept=".csv,text/csv">
+      <label for="impText">或直接粘贴 CSV 文本</label>
+      <textarea id="impText" placeholder="流水ID,乘客ID,北京时间,进/出站,站名&#10;r001,p1,2026-11-01 08:00:00,进,西直门&#10;r002,p1,2026-11-01 08:47:00,出,国贸"></textarea>
+      <button type="submit">导入</button>
+    </form>
+    <div class="msg" id="importMsg"></div>
+    <div id="resultArea">
+      <table id="changesTable">
+        <thead><tr><th>涉及日期</th><th>首程新增</th><th>首程更新</th><th>首程删除</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="hint">
+      规则:同流水ID 内容相同则不变、不同则替换(更正),单批内流水ID 重复即拒绝整批;
+      按自然日(北京时间)+ 乘客分组,组内按时间排序、同刻按流水ID 字典序,
+      进站覆盖未配对进站,出站与未配对进站成程后清空,每日每乘客只取首个完成行程;
+      未配对流水保留,补传后自动重新配对;更正时间或乘客会重算原、新归属并删除不再成立的首程;
+      首次涉及的日期若已有普通 CSV 数据则拒绝整批,被接管日期禁止普通 CSV 覆盖;
+      任一受影响日已锁定且首程将改变则指出日期并拒绝整批(首程未变可接收);
+      整批要么全部生效要么全部不生效。
+    </div>
+  </section>
+
+  <section>
+    <h2>② 按日期查看状态</h2>
+    <label for="stDate">数据日期</label>
+    <input type="date" id="stDate">
+    <div class="badges" id="statusBadges"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+
+function showMsg(el, text, ok) {
+  el.textContent = text;
+  el.className = "msg " + (ok ? "ok" : "err");
+}
+
+async function refreshStatus() {
+  const date = $("stDate").value;
+  $("statusBadges").innerHTML = "";
+  if (!date) return;
+  const res = await fetch("/api/status?date=" + encodeURIComponent(date));
+  const st = await res.json();
+  if (!st.ok) return;
+  $("statusBadges").innerHTML =
+    `<span class="badge">首程行数:${st.rows}</span>` +
+    `<span class="badge">流水条数:${st.gate_records}</span>` +
+    `<span class="badge ${st.managed ? "managed" : ""}">${st.managed ? "已由闸机流水接管" : "未被流水接管"}</span>` +
+    `<span class="badge ${st.locked ? "locked" : ""}">${st.locked ? "源数据已锁定" : "源数据未锁定"}</span>` +
+    `<span class="badge">预算:已用 ${st.budget_spent} / ${st.daily_budget}</span>`;
+}
+
+$("importForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const fd = new FormData();
+  const file = $("impFile").files[0];
+  if (file) {
+    fd.append("file", file);
+  } else if ($("impText").value.trim()) {
+    fd.append("csv", $("impText").value);
+  } else {
+    showMsg($("importMsg"), "请选择 CSV 文件或粘贴 CSV 文本", false);
+    return;
+  }
+  const res = await fetch("/import", { method: "POST", body: fd });
+  const data = await res.json();
+  const area = $("resultArea"), tbody = $("changesTable").querySelector("tbody");
+  tbody.innerHTML = "";
+  if (data.ok) {
+    showMsg($("importMsg"), data.message, true);
+    const dates = data.affected_dates || [];
+    if (dates.length) {
+      area.style.display = "block";
+      for (const d of dates) {
+        const c = data.changes[d] || { added: 0, updated: 0, removed: 0 };
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${d}</td><td>${c.added}</td><td>${c.updated}</td><td>${c.removed}</td>`;
+        tbody.appendChild(tr);
+      }
+    } else {
+      area.style.display = "none";
+    }
+  } else {
+    area.style.display = "none";
+    showMsg($("importMsg"), "导入失败:" + data.error, false);
+  }
+  refreshStatus();
+});
+
+$("stDate").addEventListener("change", refreshStatus);
+$("stDate").value = new Date().toISOString().slice(0, 10);
+refreshStatus();
+</script>
+</body>
+</html>
